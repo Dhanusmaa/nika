@@ -2901,7 +2901,7 @@ async def process_source_alert(message):
             header_text = format_notification(message, event_type)
             if hunt_enabled:
                 # Add a small randomized delay before HUNT submits to the source game.
-                hunt_delay = random.uniform(2.0, 6.0)
+                hunt_delay = random.uniform(2.0, 4.0)
                 print(f"[HUNT] Waiting {hunt_delay:.2f}s before auto-submit | game={event_type} | source_message={message.id}")
                 await asyncio.sleep(hunt_delay)
                 sent, save_status = await auto_send_game_value(
