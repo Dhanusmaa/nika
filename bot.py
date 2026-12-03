@@ -29,15 +29,11 @@ API_ID = env_int("API_ID")
 API_HASH = os.getenv("API_HASH", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELETHON_SESSION = os.getenv("TELETHON_SESSION", "").strip()
-SOURCE_CHAT_ID = env_int("SOURCE_CHAT_ID", -1003929450754)
-SOURCE_CHAT_IDS = {
-    int(value.strip())
-    for value in os.getenv("SOURCE_CHAT_IDS", "-1003929450754,-1003707950453").split(",")
-    if value.strip()
-}
-SOURCE_CHAT_IDS.add(SOURCE_CHAT_ID)
-SOURCE_USERNAME = os.getenv("SOURCE_USERNAME", "MazeMoney").strip().lstrip("@")
-SOURCE_USERNAMES = {-1003929450754: "MazeMoney", -1003707950453: "mazes"}
+# NIKA monitors only @mazes. MazeMoney monitoring and automation are disabled.
+SOURCE_CHAT_ID = -1003707950453
+SOURCE_CHAT_IDS = {SOURCE_CHAT_ID}
+SOURCE_USERNAME = "mazes"
+SOURCE_USERNAMES = {SOURCE_CHAT_ID: "mazes"}
 POT_SENDER_ID = env_int("POT_SENDER_ID", 8790267038)
 GAME_TRUSTED_SENDER_IDS = {
     int(value.strip())
@@ -1637,7 +1633,7 @@ async def speed_handler(event):
     await event.reply("\n".join(lines))
 
 
-@bot_client.on(events.NewMessage(pattern=r"(?i)^/resetolddata(?:@\w+)?(?:\s+(mazes|mazemoney))?$"))
+@bot_client.on(events.NewMessage(pattern=r"(?i)^/resetolddata(?:@\w+)?(?:\s+(mazes))?$"))
 async def reset_old_data_handler(event):
     if event.sender_id != OWNER_ID:
         return
@@ -1646,12 +1642,9 @@ async def reset_old_data_handler(event):
     if target == "mazes":
         source_chat_id = -1003707950453
         scope_label = "mazes"
-    elif target == "mazemoney":
-        source_chat_id = SOURCE_CHAT_ID
-        scope_label = "MazeMoney"
     else:
         source_chat_id = None
-        scope_label = "both groups"
+        scope_label = "all tracked data"
 
     await event.reply(
         "⚠️ CONFIRM OLD DATA RESET\n"
@@ -2817,7 +2810,9 @@ async def process_source_alert(message):
     if not raw_text:
         return
     event_type = detect_event_type(raw_text)
-    # POT/GUESS are accepted only from the two trusted game bots; FLAG only from @mazemoneybot.
+    # POT/GUESS are accepted only from trusted game bots. MazeMoney FLAG automation is disabled.
+    if event_type == "FLAG":
+        return
     if event_type in ("POT", "GUESS") and int(sender_id or 0) not in GAME_TRUSTED_SENDER_IDS:
         print(f"[{event_type}] Ignored untrusted sender | sender={sender_id} | chat={message.chat_id} | message={message.id}")
         return
@@ -3234,7 +3229,7 @@ async def prize_stats(event, game, source_chat_id=SOURCE_CHAT_ID, page=1, edit=F
         await event.reply(message, buttons=buttons)
 
 
-@bot_client.on(events.NewMessage(pattern=r"^/(guess|pot)stats(?:@\w+)?(?:\s+(mazes|mazemoney))?$"))
+@bot_client.on(events.NewMessage(pattern=r"^/(guess|pot)stats(?:@\w+)?(?:\s+(mazes))?$"))
 async def prize_stats_handler(event):
     game = event.pattern_match.group(1).upper()
     source_arg = (event.pattern_match.group(2) or "").lower()
@@ -3242,8 +3237,7 @@ async def prize_stats_handler(event):
         await event.reply(
             f"📊 Select {game} source data:",
             buttons=[[
-                Button.inline("MAZEMONEY", data=f"stats_source:{game}:{-1003929450754}:1".encode()),
-                Button.inline("MAZES", data=f"stats_source:{game}:{-1003707950453}:1".encode()),
+                Button.inline("MAZES", data=f"stats_source:{game}:{SOURCE_CHAT_ID}:1".encode()),
             ]],
         )
         return
