@@ -16,8 +16,8 @@ from telethon.errors import FloodWaitError, AuthKeyDuplicatedError
 from pymongo import MongoClient, DESCENDING
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
-from bestpick_engine import pick as bestpick_pick
-from pot_predictor import score_numbers as pot_score_numbers, guess_best_response
+from bestpick_engine import pick as bestpick_pick, guess_best_response
+from pot_predictor import score_numbers as pot_score_numbers
 from urllib.parse import urlsplit, parse_qsl
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
