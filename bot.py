@@ -16,7 +16,8 @@ from telethon.errors import FloodWaitError, AuthKeyDuplicatedError
 from pymongo import MongoClient, DESCENDING
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
-from bestpick_engine import pick as bestpick_pick, guess_best_response
+from bestpick_engine import pick as bestpick_pick
+from pot_predictor import score_numbers as pot_score_numbers, guess_best_response
 from urllib.parse import urlsplit, parse_qsl
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -733,79 +734,71 @@ def calculate_gate(game, outcomes=None):
 
 
 def get_recent_pot_ranges(limit=300, source_chat_id=SOURCE_CHAT_ID):
-    """Read only completed, valid POT win ranges from live result history."""
+    """Return completed POT ranges oldest-to-newest, with the submitted pick when known."""
     if not connect_mongodb() or result_history_collection is None:
         return []
     try:
         docs = list(result_history_collection.find(
             scoped_query({"game": "POT", "result_range.0": {"$gte": 1}, "result_range.1": {"$lte": 100}}, source_chat_id),
-            {"_id": 0, "result_range": 1, "created_at": 1},
+            {"_id": 0, "result_range": 1, "created_at": 1, "source_message_id": 1},
         ).sort("created_at", DESCENDING).limit(max(1, min(int(limit), 1000))))
-        ranges = []
-        for doc in reversed(docs):
+        docs.reverse()
+        source_ids = [int(doc["source_message_id"]) for doc in docs if doc.get("source_message_id") is not None]
+        sent_by_source = {}
+        if source_ids and prediction_history_collection is not None:
+            predictions = prediction_history_collection.find(
+                scoped_query({"game": "POT", "source_message_id": {"$in": source_ids}}, source_chat_id),
+                {"_id": 0, "source_message_id": 1, "prediction": 1},
+            )
+            sent_by_source = {
+                int(item["source_message_id"]): int(item["prediction"])
+                for item in predictions
+                if item.get("source_message_id") is not None and item.get("prediction") is not None
+            }
+        rounds = []
+        for doc in docs:
             value = doc.get("result_range")
             if isinstance(value, (list, tuple)) and len(value) == 2:
                 low, high = int(value[0]), int(value[1])
                 if 1 <= low <= high <= 100:
-                    ranges.append((low, high))
-        return ranges
+                    source_id = int(doc["source_message_id"]) if doc.get("source_message_id") is not None else None
+                    rounds.append((low, high, sent_by_source.get(source_id, None)))
+        return rounds
     except Exception as e:
         print(f"[POT] Live range history unavailable: {type(e).__name__}: {e}")
         return []
 
-
 def predict_number(game, history=None, source_chat_id=SOURCE_CHAT_ID):
-    """Use Best Pick, calibrating POT picks against completed live win ranges when enough data exists."""
+    """Use the dedicated deterministic range-coverage model for POT; preserve Best Pick for GUESS."""
     game = game.upper()
     if history is None:
         history = get_all_model_history(game, source_chat_id=source_chat_id)
     history = [int(value) for value in history if 1 <= int(value) <= 100]
+
+    if game == "POT":
+        from pot_predictor import predict_pot, SEED_RANGES
+        rounds = get_recent_pot_ranges(300, source_chat_id=source_chat_id)
+        # Use the supplied verified 39-round sample only when MongoDB has no live
+        # range history, avoiding accidental duplication of the same rounds.
+        model_rounds = rounds if rounds else [(lo, hi, None) for lo, hi in SEED_RANGES]
+        prediction = predict_pot(model_rounds)
+        ranked_scores = pot_score_numbers(model_rounds)
+        ranked = sorted(ranked_scores, key=lambda n: (ranked_scores[n], -abs(n - 50)), reverse=True)
+        backups = []
+        for candidate in ranked:
+            if candidate != prediction and candidate not in backups:
+                backups.append(candidate)
+            if len(backups) == 2:
+                break
+        method = (
+            f"pot-range-coverage n={len(model_rounds)} | deterministic smoothed coverage "
+            f"| repeat penalty=0.6 last 3 | pick={prediction}"
+        )
+        print(f"[POT PREDICTOR] rounds={len(model_rounds)} | prediction={prediction} | backups={backups}")
+        return prediction, backups, method
+
     prediction, details = bestpick_pick(game, history=history)
     ranked = [int(n) for n in details.get("top", []) if str(n).isdigit() and 1 <= int(n) <= 100]
-    calibration = ""
-    if game == "POT":
-        ranges = get_recent_pot_ranges(300, source_chat_id=source_chat_id)
-        # Avoid trusting a tiny sample. Recent ranges are weighted more heavily,
-        # but a small prior prevents one unusually wide round dominating.
-        if len(ranges) >= 30:
-            recent = ranges[-200:]
-            total_weight = 0.0
-            scores = [0.0] * 101
-            for idx, (low, high) in enumerate(recent):
-                weight = 0.985 ** (len(recent) - idx - 1)
-                total_weight += weight
-                for candidate in range(low, high + 1):
-                    scores[candidate] += weight
-            rates = {n: scores[n] / total_weight for n in range(1, 101)}
-            # Blend observed live coverage with the base model ranking to reduce
-            # overfitting to a small or unusually clustered archive.
-            model_order = ranked + [n for n in range(1, 101) if n not in ranked]
-            model_rank = {n: i for i, n in enumerate(model_order)}
-            prediction = max(range(1, 101), key=lambda n: (rates[n], -model_rank.get(n, 999)))
-            ranked = sorted(range(1, 101), key=lambda n: (rates[n], -model_rank.get(n, 999)), reverse=True)[:10]
-            calibration = f" | live_ranges={len(ranges)} | recent_range_coverage={rates[prediction]:.1%}"
-        else:
-            calibration = f" | live_range_calibration=waiting ({len(ranges)}/30 valid rounds)"
-    if game == "POT" and connect_mongodb() and state_collection is not None:
-        # Persist recent POT picks per source chat so restarts cannot reset the no-repeat guard.
-        recent_key = f"recent_pot_predictions_{int(source_chat_id)}"
-        try:
-            recent_doc = state_collection.find_one({"key": recent_key}, {"_id": 0, "values": 1}) or {}
-            recent_picks = [int(n) for n in recent_doc.get("values", []) if 1 <= int(n) <= 100][-10:]
-            if prediction in recent_picks:
-                for _ in range(30):
-                    candidate, candidate_details = bestpick_pick(game, history=history)
-                    if candidate not in recent_picks:
-                        prediction, details = candidate, candidate_details
-                        break
-                else:
-                    available = [n for n in range(1, 101) if n not in recent_picks]
-                    prediction = random.choice(available)
-            recent_picks = (recent_picks + [int(prediction)])[-10:]
-            state_collection.update_one({"key": recent_key}, {"$set": {"key": recent_key, "values": recent_picks}}, upsert=True)
-        except Exception as e:
-            print(f"[POT] Persistent no-repeat guard unavailable: {type(e).__name__}: {e}")
-
     backups = []
     for candidate in ranked:
         if candidate != prediction and candidate not in backups:
@@ -818,16 +811,11 @@ def predict_number(game, history=None, source_chat_id=SOURCE_CHAT_ID):
                 backups.append(candidate)
             if len(backups) == 2:
                 break
-
     method = (
-        f"bestpick-{details.get('mode', 'smart')} "
-        f"n={len(history)} | {details.get('info', '')} | "
-        f"{details.get('bias', '')}{calibration} | top={details.get('top', [])}"
+        f"bestpick-{details.get('mode', 'smart')} n={len(history)} | "
+        f"{details.get('info', '')} | {details.get('bias', '')} | top={details.get('top', [])}"
     )
-    print(
-        f"[BESTPICK] {game} | revealed_n={len(history)} | prediction={prediction} "
-        f"| backups={backups} | details={details}{calibration}"
-    )
+    print(f"[BESTPICK] {game} | revealed_n={len(history)} | prediction={prediction} | backups={backups} | details={details}")
     return prediction, backups, method
 
 def get_saved_prediction(game, source_message_id, source_chat_id=SOURCE_CHAT_ID):
