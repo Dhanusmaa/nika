@@ -74,16 +74,14 @@ def backtest(rounds, warmup=10, decay=DECAY):
     hits = 0
     baseline = 0.0
     tested = 0
-    generated_picks = []
+    generated_picks = {}
     for index in range(max(5, int(warmup)), len(clean)):
         past = []
         for j, (lo, hi, sent) in enumerate(clean[:index]):
-            used_pick = sent if sent is not None else (
-                generated_picks[j] if j < len(generated_picks) else 50
-            )
+            used_pick = sent if sent is not None else generated_picks.get(j, 50)
             past.append((lo, hi, used_pick))
         pick = predict_pot(past, decay=decay)
-        generated_picks.append(pick)
+        generated_picks[index] = pick
         lo, hi, _sent = clean[index]
         hits += int(lo <= pick <= hi)
         baseline += (hi - lo + 1) / (HIGH - LOW + 1)
