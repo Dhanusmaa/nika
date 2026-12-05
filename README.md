@@ -96,3 +96,35 @@ The repository uses a lightweight **Web Service** so it can run on Koyeb's Free 
 - **Run command:** `python bot.py`
 
 Koyeb supports GitHub-based Web Services with exposed HTTP ports and routes.
+
+## Optional Maze flip tracker
+
+`flip_tracker.py` is a separate utility that records the Maze dealer bot's HEADS/TAILS results in MongoDB and runs basic statistical checks. It is **not imported by `bot.py` and does not run automatically**, so it adds no background workload to the NIKA bot.
+
+The tracker uses a normal Telegram user login because Telegram bots cannot read other bots' messages. It uses its own Telethon session file (default: `flip_session.session`); do not point it at the main NIKA session.
+
+### Configuration
+
+Set these environment variables in the shell or service where you run the tracker:
+
+- `API_ID` and `API_HASH` — Telegram API credentials.
+- `CHAT` — dealer group username (for example, `@groupname`) or numeric chat ID.
+- `MONGO_URI` or `MONGODB_URI` — MongoDB connection URI.
+- Optional: `SESSION` (default `flip_session`), `DB_NAME` (default `mazepot`).
+
+The tracker writes only to the `flips` collection in the selected database. Existing POT/GUESS history and collections are not changed. The repository's Python requirements already include Telethon and PyMongo.
+
+### Commands
+
+```bash
+# Import the latest 5,000 messages from the configured chat
+python flip_tracker.py backfill 5000
+
+# Keep listening for new dealer results
+python flip_tracker.py listen
+
+# Print per-dealer statistics from saved results
+python flip_tracker.py report
+```
+
+Run `listen` in a separate, persistent process if you want continuous logging. Run `backfill` first if you want to import older results. The report is an exploratory statistical check, not a guaranteed prediction or betting system; do not treat a detected pattern as proof of a profitable edge.
